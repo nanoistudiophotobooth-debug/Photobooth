@@ -17,6 +17,7 @@ header{padding:22px 0 6px}
 .yr{font:italic 800 clamp(60px,20vw,120px)/1 Kanit,sans-serif;color:#ffb81c;
   text-shadow:0 0 18px #ff9d00,0 0 50px #ff4fa3,4px 4px 0 #000;animation:float 3s ease-in-out infinite}
 .sub{font-weight:600;letter-spacing:3px;color:#ffe9a8;margin-top:4px}
+.ver{font-size:12px;opacity:.5;margin-top:2px}
 @keyframes shine{to{background-position:300% 0}}
 @keyframes float{50%{transform:translateY(-8px) scale(1.03)}}
 @keyframes glow{50%{box-shadow:0 0 32px #ffb81c,0 0 4px #fff inset}}
@@ -54,6 +55,7 @@ video{display:block;width:100%;aspect-ratio:1.5;object-fit:cover}
   <div class="ny">HAPPY NEW YEAR</div>
   <div class="yr">2027</div>
   <div class="sub">NANOI CLUB · PHOTOBOOTH ✦</div>
+  <div class="ver">v5</div>
 </header>
 
 <section id="pick"><h2>เลือกกรอบ</h2><div id="frames"></div></section>
@@ -86,6 +88,11 @@ video{display:block;width:100%;aspect-ratio:1.5;object-fit:cover}
 <script>
 const FRAMES = ['Frame 1.PNG','Frame 2.PNG'];
 const BW = ['Frame 1.PNG'];
+// ช่องรูปของกรอบ 2x6 นิ้ว (ออกแบบ 600x1800 คูณ 2 = 1200x3600) รูปแบบ [x, y, กว้าง, สูง]
+const LAYOUTS = {
+  film:    [[174,74,844,1056],[174,1166,844,1056],[174,2242,844,1048]],
+  receipt: [[84,720,1024,708],[84,1464,1024,718],[84,2212,1024,724]]
+};
 const $ = id => document.getElementById(id);
 const show = id => ['pick','shoot','done'].forEach(s => $(s).classList.toggle('hide', s!==id));
 const q = new URLSearchParams(location.search);
@@ -151,33 +158,16 @@ function receiver(){
   });
 }
 
+// โหลดกรอบ แล้วดูว่าเป็นแบบฟิล์มหรือ Receipt จากจุดที่โปร่งใส
 async function loadFrame(src){
   try {
     const img = new Image(); img.src = encodeURI(src); await img.decode();
-    const w = img.naturalWidth, h = img.naturalHeight;
-    const c = document.createElement('canvas'); c.width = w; c.height = h;
-    const x = c.getContext('2d', {willReadFrequently:true}); x.drawImage(img, 0, 0);
-    const d = x.getImageData(0, 0, w, h).data;
-    const clear = (px, py) => d[(py*w+px)*4+3] < 128;
-    let bands = [], start = -1;
-    for (let y=0; y<=h; y++){
-      let n = 0;
-      if (y < h) for (let px=0; px<w; px++) if (clear(px, y)) n++;
-      const on = n > w*0.4;
-      if (on && start < 0) start = y;
-      if (!on && start >= 0){ bands.push([start, y]); start = -1; }
-    }
-    bands = bands.filter(b => b[1]-b[0] > h*0.05);
-    if (bands.length !== 3) throw new Error('slots');
-    const k = 1200/w, pad = 3;
-    const slots = bands.map(([y0, y1]) => {
-      const m = (y0+y1)>>1; let x0 = 0, x1 = w-1;
-      while (!clear(x0, m)) x0++;
-      while (!clear(x1, m)) x1--;
-      return [(x0-pad)*k, (y0-pad)*k, (x1-x0+1+pad*2)*k, (y1-y0+pad*2)*k];
-    });
+    const c = document.createElement('canvas'); c.width = 600; c.height = 1800;
+    const x = c.getContext('2d', {willReadFrequently:true}); x.drawImage(img, 0, 0, 600, 1800);
+    const alpha = x.getImageData(300, 216, 1, 1).data[3];
+    const slots = alpha < 128 ? LAYOUTS.film : LAYOUTS.receipt;
     const ratio = slots.reduce((s, r) => s + r[2]/r[3], 0)/3;
-    return {img, W:1200, H:Math.round(h*k), slots, ratio};
+    return {img, slots, ratio, W:1200, H:3600};
   } catch(e) { return null; }
 }
 
@@ -199,7 +189,7 @@ function booth(){
     b.innerHTML = `<img src="${encodeURI(src)}" alt="กรอบ ${i+1}">`;
     b.onclick = async () => {
       const f = await loadFrame(src);
-      if (!f) return alert('โหลดกรอบหรือหาช่องรูปไม่เจอ: ' + src);
+      if (!f) return alert('โหลดกรอบไม่ได้: ' + src);
       F = f;
       F.bw = BW.includes(src);
       video.style.filter = F.bw ? 'grayscale(1) contrast(1.1)' : 'none';
@@ -274,12 +264,15 @@ function booth(){
   $('retake').onclick = () => { reset(); video.play(); };
   $('next').onclick = () => { shots = []; blob = null; token = null; show('pick'); };
 
+  // วาดรูปลงช่อง แบบครอปให้เต็มช่องและไม่ล้นออกนอกช่อง
   function cover(g, src, x, y, w, h){
-    const r = (src.videoWidth||src.width)/(src.videoHeight||src.height), R = w/h;
-    const sw0 = src.videoWidth||src.width, sh0 = src.videoHeight||src.height;
-    let cw = sw0, ch = sh0;
-    if (r > R) cw = ch*R; else ch = cw/R;
-    g.drawImage(src, (sw0-cw)/2, (sh0-ch)/2, cw, ch, x, y, w, h);
+    const isVid = src instanceof HTMLVideoElement;
+    const sw = isVid ? src.videoWidth : src.width, sh = isVid ? src.videoHeight : src.height;
+    let cw = sw, ch = sh;
+    if (sw/sh > w/h) cw = sh*w/h; else ch = sw*h/w;
+    g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+    g.drawImage(src, (sw-cw)/2, (sh-ch)/2, cw, ch, x, y, w, h);
+    g.restore();
   }
 
   function grab(){
